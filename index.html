@@ -1,300 +1,149 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <title>高清纹理合成去水印工具 (无模糊锐利版)</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #181818; color: #eee; display: flex; flex-direction: column; align-items: center; padding: 16px; margin: 0; }
-    .toolbar { background: #262626; padding: 10px 18px; border-radius: 8px; display: flex; gap: 14px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
-    .control-group { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #ccc; }
-    button, input[type="file"]::file-selector-button { background: #0066cc; color: white; border: none; padding: 7px 14px; border-radius: 5px; cursor: pointer; font-size: 13px; font-weight: 500; transition: 0.15s; }
-    button:hover { background: #0052a3; }
-    button:disabled { background: #555; cursor: not-allowed; }
-    button.secondary { background: #3d3d3d; }
-    button.secondary:hover { background: #4f4f4f; }
-    .tips { font-size: 12px; color: #aaa; margin-bottom: 10px; }
-    .canvas-container { position: relative; border: 1px solid #3a3a3a; max-width: 92vw; max-height: 76vh; overflow: auto; background: #111; }
-    canvas { display: block; cursor: crosshair; }
-    #maskCanvas { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0.55; }
-  </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>在线多媒体与文案效率工具箱</title>
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-
-  <div class="toolbar">
-    <input type="file" id="upload" accept="image/*">
-    <div class="control-group">
-      <label>画笔: <span id="brushVal">16</span>px</label>
-      <input type="range" id="brushSize" min="3" max="60" value="16">
+  <header class="top-nav">
+    <div class="nav-brand">
+      <span class="logo-dot"></span>
+      <h1>效率工具箱 · Web Toolbox</h1>
     </div>
-    <div class="control-group">
-      <label>纹理块大小: <span id="patchVal">7</span>px</label>
-      <input type="range" id="patchSize" min="5" max="15" step="2" value="7" title="细碎纹理选5-7，大块背景选9-13">
-    </div>
-    <div class="control-group">
-      <label>搜索范围: <span id="searchVal">35</span>px</label>
-      <input type="range" id="searchRange" min="15" max="80" step="5" value="35">
-    </div>
-    <button id="removeBtn">✨ 纹理合成去水印</button>
-    <button id="undoBtn" class="secondary">↩️ 撤销</button>
-    <button id="clearMaskBtn" class="secondary">🧹 清除选区</button>
-    <button id="downloadBtn" class="secondary">💾 保存原图</button>
-  </div>
+    <nav class="nav-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="word-checker" role="tab" aria-selected="true">
+        违禁词检测工具
+      </button>
+      <button class="tab-btn" data-tab="watermark-remover" role="tab" aria-selected="false">
+        图片智能去水印
+      </button>
+    </nav>
+  </header>
 
-  <div class="tips" id="statusTip">💡 原理：直接从周围采样真实纹理块填充，拒绝像素平均导致的模糊。涂抹时尽量贴合水印边缘。</div>
+  <main class="container">
+    <!-- ==================== 工具 1：违禁词检测工具 ==================== -->
+    <section id="tab-word-checker" class="tab-panel active">
+      <div class="panel-header">
+        <div>
+          <h2>违禁词与合规文案检测</h2>
+          <p class="subtitle">基于 DFA 前缀树算法 · 支持标点符号容错 · 本地词库持久化与导入导出</p>
+        </div>
+        <div class="header-actions">
+          <button id="btn-load-sample" class="btn btn-secondary">填入测试文案</button>
+          <button id="btn-clear-text" class="btn btn-ghost">清空文本</button>
+        </div>
+      </div>
 
-  <div class="canvas-container">
-    <canvas id="imgCanvas"></canvas>
-    <canvas id="maskCanvas"></canvas>
-  </div>
+      <div class="checker-grid">
+        <!-- 左侧：输入与高亮预览 -->
+        <div class="card">
+          <div class="card-title-row">
+            <h3>待检测文案</h3>
+            <label class="checkbox-label">
+              <input type="checkbox" id="chk-ignore-punct" checked />
+              <span>标点/空格穿插容错（如：保*本）</span>
+            </label>
+          </div>
+          <textarea id="input-text" rows="8" placeholder="在此输入或粘贴需要检测的营销文案、直播话术、文章内容..."></textarea>
 
-  <script>
-    const upload = document.getElementById('upload');
-    const imgCanvas = document.getElementById('imgCanvas');
-    const maskCanvas = document.getElementById('maskCanvas');
-    const imgCtx = imgCanvas.getContext('2d', { willReadFrequently: true });
-    const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
-    const brushSizeInput = document.getElementById('brushSize');
-    const patchSizeInput = document.getElementById('patchSize');
-    const searchRangeInput = document.getElementById('searchRange');
-    const removeBtn = document.getElementById('removeBtn');
-    const statusTip = document.getElementById('statusTip');
+          <div class="stats-bar" id="stats-bar">
+            <span>总字数：<strong id="stat-chars">0</strong></span>
+            <span>命中次数：<strong id="stat-hits" class="danger-text">0</strong></span>
+            <span>命中词汇：<strong id="stat-unique" class="danger-text">0</strong> 个</span>
+          </div>
 
-    brushSizeInput.oninput = () => document.getElementById('brushVal').textContent = brushSizeInput.value;
-    patchSizeInput.oninput = () => document.getElementById('patchVal').textContent = patchSizeInput.value;
-    searchRangeInput.oninput = () => document.getElementById('searchVal').textContent = searchRangeInput.value;
+          <div class="preview-box-wrapper">
+            <div class="preview-header">
+              <span>检测高亮结果</span>
+              <button id="btn-copy-clean" class="btn btn-small btn-secondary">一键替换违禁词为 * 并复制</button>
+            </div>
+            <div id="highlight-result" class="highlight-result">暂无内容，请在上方输入文案进行实时检测。</div>
+          </div>
+        </div>
 
-    let isDrawing = false;
-    let history = [];
+        <!-- 右侧：可视化词库管理 -->
+        <div class="card">
+          <div class="card-title-row">
+            <h3>违禁词库管理 (<span id="dict-count">0</span>)</h3>
+            <div class="dict-io-actions">
+              <label for="dict-import-file" class="btn btn-small btn-secondary cursor-pointer" title="支持 .txt 或 .json 文件">导入词库</label>
+              <input type="file" id="dict-import-file" accept=".txt,.json,text/plain,application/json" hidden />
+              <button id="btn-export-txt" class="btn btn-small btn-secondary" title="导出为纯文本 TXT">导出 TXT</button>
+              <button id="btn-export-json" class="btn btn-small btn-secondary" title="导出为 JSON 数组">导出 JSON</button>
+              <button id="btn-reset-dict" class="btn btn-small btn-ghost">恢复默认</button>
+            </div>
+          </div>
 
-    upload.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const img = new Image();
-      img.onload = () => {
-        imgCanvas.width = maskCanvas.width = img.width;
-        imgCanvas.height = maskCanvas.height = img.height;
-        imgCtx.drawImage(img, 0, 0);
-        maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
-        history = [imgCtx.getImageData(0, 0, img.width, img.height)];
-      };
-      img.src = URL.createObjectURL(file);
-    });
+          <div class="dict-add-row">
+            <input type="text" id="new-word-input" placeholder="输入新违禁词，多个可用逗号或空格分隔" />
+            <button id="btn-add-word" class="btn btn-primary">添加</button>
+          </div>
 
-    function getPos(e) {
-      const rect = imgCanvas.getBoundingClientRect();
-      return {
-        x: (e.clientX - rect.left) * (imgCanvas.width / rect.width),
-        y: (e.clientY - rect.top) * (imgCanvas.height / rect.height)
-      };
-    }
+          <div class="dict-search-row">
+            <input type="text" id="search-word-input" placeholder="搜索当前词库..." />
+          </div>
 
-    imgCanvas.addEventListener('mousedown', (e) => { isDrawing = true; drawMask(e); });
-    imgCanvas.addEventListener('mousemove', (e) => { if (isDrawing) drawMask(e); });
-    window.addEventListener('mouseup', () => { isDrawing = false; maskCtx.beginPath(); });
+          <div id="word-tags-container" class="word-tags-container"></div>
+        </div>
+      </div>
+    </section>
 
-    function drawMask(e) {
-      const pos = getPos(e);
-      maskCtx.lineWidth = brushSizeInput.value;
-      maskCtx.lineCap = 'round';
-      maskCtx.lineJoin = 'round';
-      maskCtx.strokeStyle = 'rgba(255, 50, 50, 1)';
-      maskCtx.lineTo(pos.x, pos.y);
-      maskCtx.stroke();
-      maskCtx.beginPath();
-      maskCtx.moveTo(pos.x, pos.y);
-    }
+    <!-- ==================== 工具 2：图片智能去水印 ==================== -->
+    <section id="tab-watermark-remover" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>图片纹理合成去水印（纯本地处理）</h2>
+          <p class="subtitle">基于 Exemplar-based 样本块纹理合成算法 · 保留背景细节 · 支持原图按住对比</p>
+        </div>
+        <div class="header-actions">
+          <label for="img-upload" class="btn btn-primary cursor-pointer">上传图片</label>
+          <input type="file" id="img-upload" accept="image/*" hidden />
+          <button id="btn-download-img" class="btn btn-secondary" disabled>导出结果</button>
+        </div>
+      </div>
 
-    removeBtn.addEventListener('click', () => {
-      const w = imgCanvas.width, h = imgCanvas.height;
-      if (!w || !h) return;
+      <div class="wm-toolbar card">
+        <div class="tool-sliders">
+          <div class="tool-group">
+            <label>画笔大小：<span id="brush-size-val">24</span> px</label>
+            <input type="range" id="brush-size" min="5" max="80" value="24" />
+          </div>
+          <div class="tool-group">
+            <label>采样块半径：<span id="patch-size-val">6</span> px</label>
+            <input type="range" id="patch-size" min="3" max="12" value="6" />
+          </div>
+        </div>
+        <div class="tool-actions">
+          <button id="btn-compare-orig" class="btn btn-secondary" disabled title="按住鼠标左键或触摸查看处理前原图">按住对比原图</button>
+          <button id="btn-undo-mask" class="btn btn-secondary" disabled>撤销涂抹</button>
+          <button id="btn-clear-mask" class="btn btn-ghost" disabled>清除选区</button>
+          <button id="btn-run-inpaint" class="btn btn-primary" disabled>开始智能去水印</button>
+        </div>
+      </div>
 
-      removeBtn.disabled = true;
-      statusTip.textContent = "⏳ 正在采样周围真实纹理进行合成修复，请稍候...";
+      <div class="canvas-stage card" id="canvas-stage">
+        <div id="empty-placeholder" class="empty-placeholder">
+          <p>点击右上角 <strong>“上传图片”</strong> 或直接将图片拖拽至此区域</p>
+          <p class="hint">上传后，用鼠标在水印区域涂抹红色遮罩，再点击“开始智能去水印”</p>
+        </div>
+        <div class="canvas-wrapper" id="canvas-wrapper" style="display: none;">
+          <canvas id="main-canvas"></canvas>
+          <canvas id="compare-canvas" style="display: none;"></canvas>
+          <canvas id="mask-canvas"></canvas>
+          <span id="compare-badge" class="compare-badge" style="display: none;">原图对比中</span>
+        </div>
+        <div id="processing-overlay" class="processing-overlay" style="display: none;">
+          <div class="spinner"></div>
+          <p id="progress-text">正在进行纹理采样与修补，请稍候...</p>
+        </div>
+      </div>
+    </section>
+  </main>
 
-      setTimeout(() => {
-        const imgData = imgCtx.getImageData(0, 0, w, h);
-        const maskData = maskCtx.getImageData(0, 0, w, h);
-        const data = imgData.data;
-
-        const patchSize = parseInt(patchSizeInput.value, 10);
-        const halfP = Math.floor(patchSize / 2);
-        const searchR = parseInt(searchRangeInput.value, 10);
-
-        const status = new Uint8Array(w * h);
-        const conf = new Float32Array(w * h);
-        let targetCount = 0;
-
-        for (let i = 0; i < w * h; i++) {
-          if (maskData.data[i * 4 + 3] > 20) {
-            status[i] = 1;
-            conf[i] = 0;
-            targetCount++;
-          } else {
-            status[i] = 0;
-            conf[i] = 1.0;
-          }
-        }
-
-        if (targetCount === 0) {
-          resetUI();
-          return;
-        }
-
-        const dirs4 = [[-1,0], [1,0], [0,-1], [0,1]];
-
-        while (targetCount > 0) {
-          let bestIdx = -1;
-          let maxPriority = -1;
-
-          for (let y = halfP; y < h - halfP; y++) {
-            for (let x = halfP; x < w - halfP; x++) {
-              const idx = y * w + x;
-              if (status[idx] !== 1) continue;
-
-              let isBoundary = false;
-              for (const [dx, dy] of dirs4) {
-                if (status[(y + dy) * w + (x + dx)] !== 1) {
-                  isBoundary = true;
-                  break;
-                }
-              }
-              if (!isBoundary) continue;
-
-              let cSum = 0;
-              for (let py = -halfP; py <= halfP; py++) {
-                for (let px = -halfP; px <= halfP; px++) {
-                  cSum += conf[(y + py) * w + (x + px)];
-                }
-              }
-              const cTerm = cSum / (patchSize * patchSize);
-
-              const gx = getLumaDiff(data, status, w, x + 1, y, x - 1, y);
-              const gy = getLumaDiff(data, status, w, x, y + 1, x, y - 1);
-              const dTerm = Math.sqrt(gx * gx + gy * gy) / 255.0 + 0.05;
-
-              const priority = cTerm * dTerm;
-              if (priority > maxPriority) {
-                maxPriority = priority;
-                bestIdx = idx;
-              }
-            }
-          }
-
-          if (bestIdx === -1) break;
-
-          const bx = bestIdx % w;
-          const by = (bestIdx - bx) / w;
-
-          let minError = Infinity;
-          let bestMatchX = -1, bestMatchY = -1;
-
-          const minY = Math.max(halfP, by - searchR);
-          const maxY = Math.min(h - halfP - 1, by + searchR);
-          const minX = Math.max(halfP, bx - searchR);
-          const maxX = Math.min(w - halfP - 1, bx + searchR);
-
-          for (let sy = minY; sy <= maxY; sy += 2) {
-            for (let sx = minX; sx <= maxX; sx += 2) {
-              let validSource = true;
-              for (let py = -halfP; py <= halfP; py++) {
-                const rowOffset = (sy + py) * w;
-                for (let px = -halfP; px <= halfP; px++) {
-                  if (status[rowOffset + (sx + px)] !== 0) {
-                    validSource = false;
-                    break;
-                  }
-                }
-                if (!validSource) break;
-              }
-              if (!validSource) continue;
-
-              let ssd = 0;
-              let knownPixels = 0;
-              for (let py = -halfP; py <= halfP; py++) {
-                for (let px = -halfP; px <= halfP; px++) {
-                  const tIdx = (by + py) * w + (bx + px);
-                  if (status[tIdx] !== 1) {
-                    const sIdx = (sy + py) * w + (sx + px);
-                    const dr = data[tIdx * 4] - data[sIdx * 4];
-                    const dg = data[tIdx * 4 + 1] - data[sIdx * 4 + 1];
-                    const db = data[tIdx * 4 + 2] - data[sIdx * 4 + 2];
-                    ssd += dr * dr + dg * dg + db * db;
-                    knownPixels++;
-                  }
-                }
-              }
-
-              const distPenalty = ((sx - bx) ** 2 + (sy - by) ** 2) * 0.05;
-              const score = (ssd / (knownPixels || 1)) + distPenalty;
-
-              if (score < minError) {
-                minError = score;
-                bestMatchX = sx;
-                bestMatchY = sy;
-              }
-            }
-          }
-
-          if (bestMatchX !== -1) {
-            for (let py = -halfP; py <= halfP; py++) {
-              for (let px = -halfP; px <= halfP; px++) {
-                const tIdx = (by + py) * w + (bx + px);
-                if (status[tIdx] === 1) {
-                  const sIdx = (bestMatchY + py) * w + (bestMatchX + px);
-                  data[tIdx * 4] = data[sIdx * 4];
-                  data[tIdx * 4 + 1] = data[sIdx * 4 + 1];
-                  data[tIdx * 4 + 2] = data[sIdx * 4 + 2];
-                  status[tIdx] = 2;
-                  conf[tIdx] = maxPriority;
-                  targetCount--;
-                }
-              }
-            }
-          } else {
-            status[bestIdx] = 2;
-            targetCount--;
-          }
-        }
-
-        imgCtx.putImageData(imgData, 0, 0);
-        maskCtx.clearRect(0, 0, w, h);
-        history.push(imgCtx.getImageData(0, 0, w, h));
-        resetUI();
-      }, 20);
-    });
-
-    function getLumaDiff(data, status, w, x1, y1, x2, y2) {
-      const i1 = y1 * w + x1, i2 = y2 * w + x2;
-      if (status[i1] === 1 || status[i2] === 1) return 0;
-      const l1 = 0.299 * data[i1 * 4] + 0.587 * data[i1 * 4 + 1] + 0.114 * data[i1 * 4 + 2];
-      const l2 = 0.299 * data[i2 * 4] + 0.587 * data[i2 * 4 + 1] + 0.114 * data[i2 * 4 + 2];
-      return l1 - l2;
-    }
-
-    function resetUI() {
-      removeBtn.disabled = false;
-      statusTip.textContent = "✅ 修复完成！如局部仍有痕迹，可调小画笔或更改【纹理块大小】局部补修。";
-    }
-
-    document.getElementById('undoBtn').addEventListener('click', () => {
-      if (history.length > 1) {
-        history.pop();
-        imgCtx.putImageData(history[history.length - 1], 0, 0);
-      }
-      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
-    });
-
-    document.getElementById('clearMaskBtn').addEventListener('click', () => {
-      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
-    });
-
-    document.getElementById('downloadBtn').addEventListener('click', () => {
-      if (!imgCanvas.width) return;
-      const link = document.createElement('a');
-      link.download = 'cleaned_sharp.png';
-      link.href = imgCanvas.toDataURL('image/png');
-      link.click();
-    });
-  </script>
+  <script src="word-checker.js"></script>
+  <script src="watermark-remover.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>
