@@ -2,28 +2,40 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>纯本地图片去水印工具</title>
+  <title>高画质本地去水印工具 (Telea 梯度修复版)</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #1e1e1e; color: #fff; display: flex; flex-direction: column; align-items: center; padding: 20px; margin: 0; }
-    .toolbar { background: #2d2d2d; padding: 12px 20px; border-radius: 8px; display: flex; gap: 15px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
-    button, input[type="file"]::file-selector-button { background: #0066cc; color: white; border: none; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-size: 14px; }
+    body { font-family: system-ui, sans-serif; background: #181818; color: #eee; display: flex; flex-direction: column; align-items: center; padding: 16px; margin: 0; }
+    .toolbar { background: #262626; padding: 10px 18px; border-radius: 8px; display: flex; gap: 14px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+    .control-group { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #ccc; }
+    button, input[type="file"]::file-selector-button { background: #0066cc; color: white; border: none; padding: 7px 14px; border-radius: 5px; cursor: pointer; font-size: 13px; font-weight: 500; transition: 0.15s; }
     button:hover { background: #0052a3; }
-    button.secondary { background: #444; }
-    button.secondary:hover { background: #555; }
-    .canvas-container { position: relative; border: 1px solid #444; max-width: 90vw; max-height: 75vh; overflow: auto; background: #111; }
+    button.secondary { background: #3d3d3d; }
+    button.secondary:hover { background: #4f4f4f; }
+    .tips { font-size: 12px; color: #999; margin-bottom: 10px; }
+    .canvas-container { position: relative; border: 1px solid #3a3a3a; max-width: 92vw; max-height: 76vh; overflow: auto; background: #111; }
     canvas { display: block; cursor: crosshair; }
-    #maskCanvas { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0.6; }
+    #maskCanvas { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0.55; }
   </style>
 </head>
 <body>
 
   <div class="toolbar">
     <input type="file" id="upload" accept="image/*">
-    <label>画笔大小: <input type="range" id="brushSize" min="5" max="80" value="25"></label>
-    <button id="removeBtn">✨ 一键去水印</button>
-    <button id="undoBtn" class="secondary">↩️ 撤销上一步</button>
-    <button id="downloadBtn" class="secondary">💾 下载图片</button>
+    <div class="control-group">
+      <label>画笔大小: <span id="brushVal">18</span>px</label>
+      <input type="range" id="brushSize" min="3" max="60" value="18">
+    </div>
+    <div class="control-group">
+      <label>采样半径: <span id="radiusVal">5</span>px</label>
+      <input type="range" id="inpaintRadius" min="2" max="12" value="5" title="纯色背景选小(3-5)，渐变/纹理选大(6-10)">
+    </div>
+    <button id="removeBtn">✨ 高清去水印</button>
+    <button id="undoBtn" class="secondary">↩️ 撤销</button>
+    <button id="clearMaskBtn" class="secondary">🧹 清除选区</button>
+    <button id="downloadBtn" class="secondary">💾 保存原图</button>
   </div>
+
+  <div class="tips">💡 技巧：画笔尽量贴合水印边缘涂抹，不要涂太大范围，可大幅减少背景错位。</div>
 
   <div class="canvas-container">
     <canvas id="imgCanvas"></canvas>
@@ -37,11 +49,14 @@
     const imgCtx = imgCanvas.getContext('2d', { willReadFrequently: true });
     const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
     const brushSizeInput = document.getElementById('brushSize');
+    const radiusInput = document.getElementById('inpaintRadius');
+
+    brushSizeInput.oninput = () => document.getElementById('brushVal').textContent = brushSizeInput.value;
+    radiusInput.oninput = () => document.getElementById('radiusVal').textContent = radiusInput.value;
 
     let isDrawing = false;
     let history = [];
 
-    // 上传图片
     upload.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -56,18 +71,14 @@
       img.src = URL.createObjectURL(file);
     });
 
-    // 获取鼠标在画布上的真实坐标
     function getPos(e) {
       const rect = imgCanvas.getBoundingClientRect();
-      const scaleX = imgCanvas.width / rect.width;
-      const scaleY = imgCanvas.height / rect.height;
       return {
-        x: (e.clientX - rect.left) * scaleX,
-        y: (e.clientY - rect.top) * scaleY
+        x: (e.clientX - rect.left) * (imgCanvas.width / rect.width),
+        y: (e.clientY - rect.top) * (imgCanvas.height / rect.height)
       };
     }
 
-    // 涂抹遮罩
     imgCanvas.addEventListener('mousedown', (e) => { isDrawing = true; drawMask(e); });
     imgCanvas.addEventListener('mousemove', (e) => { if (isDrawing) drawMask(e); });
     window.addEventListener('mouseup', () => { isDrawing = false; maskCtx.beginPath(); });
@@ -76,14 +87,15 @@
       const pos = getPos(e);
       maskCtx.lineWidth = brushSizeInput.value;
       maskCtx.lineCap = 'round';
-      maskCtx.strokeStyle = 'rgba(255, 0, 0, 1)';
+      maskCtx.lineJoin = 'round';
+      maskCtx.strokeStyle = 'rgba(255, 50, 50, 1)';
       maskCtx.lineTo(pos.x, pos.y);
       maskCtx.stroke();
       maskCtx.beginPath();
       maskCtx.moveTo(pos.x, pos.y);
     }
 
-    // 像素扩散填补算法
+    // Telea 快速行进 + 梯度方向加权修复算法
     document.getElementById('removeBtn').addEventListener('click', () => {
       const w = imgCanvas.width, h = imgCanvas.height;
       if (!w || !h) return;
@@ -91,50 +103,107 @@
       const imgData = imgCtx.getImageData(0, 0, w, h);
       const maskData = maskCtx.getImageData(0, 0, w, h);
       const data = imgData.data;
-      const mask = new Uint8Array(w * h);
+      const radius = parseInt(radiusInput.value, 10);
 
+      // 状态: 0=已知像素, 1=边界待修复(BAND), 2=内部未知(INSIDE)
+      const flag = new Uint8Array(w * h);
+      const dist = new Float32Array(w * h);
       let hasMask = false;
+
       for (let i = 0; i < w * h; i++) {
-        if (maskData.data[i * 4 + 3] > 0) {
-          mask[i] = 1; // 1 代表待修复区域
+        if (maskData.data[i * 4 + 3] > 20) {
+          flag[i] = 2;
+          dist[i] = 1e6;
           hasMask = true;
         }
       }
       if (!hasMask) return;
 
-      // 由外向内逐层填充像素
-      let remaining = true;
-      const dirs = [[-1,0], [1,0], [0,-1], [0,1], [-1,-1], [1,-1], [-1,1], [1,1]];
-      
-      while (remaining) {
-        remaining = false;
-        const nextMask = new Uint8Array(mask);
-        for (let y = 1; y < h - 1; y++) {
-          for (let x = 1; x < w - 1; x++) {
-            const idx = y * w + x;
-            if (mask[idx] === 1) {
-              let r = 0, g = 0, b = 0, count = 0;
-              for (const [dx, dy] of dirs) {
-                const nIdx = (y + dy) * w + (x + dx);
-                if (mask[nIdx] === 0) {
-                  r += data[nIdx * 4];
-                  g += data[nIdx * 4 + 1];
-                  b += data[nIdx * 4 + 2];
-                  count++;
-                }
-              }
-              if (count > 0) {
-                data[idx * 4] = r / count;
-                data[idx * 4 + 1] = g / count;
-                data[idx * 4 + 2] = b / count;
-                nextMask[idx] = 0;
-              } else {
-                remaining = true;
+      // 初始化紧邻已知区域的边界像素 (优先队列近似)
+      const band = [];
+      const dirs4 = [[-1,0], [1,0], [0,-1], [0,1]];
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = y * w + x;
+          if (flag[idx] === 2) {
+            for (const [dx, dy] of dirs4) {
+              const nIdx = (y + dy) * w + (x + dx);
+              if (flag[nIdx] === 0) {
+                flag[idx] = 1;
+                dist[idx] = 1.0;
+                band.push(idx);
+                break;
               }
             }
           }
         }
-        mask.set(nextMask);
+      }
+
+      // 由外向内按距离推进，结合图像梯度延伸纹理
+      while (band.length > 0) {
+        // 找到距离最小的边界点
+        let minPos = 0;
+        for (let i = 1; i < band.length; i++) {
+          if (dist[band[i]] < dist[band[minPos]]) minPos = i;
+        }
+        const currIdx = band[minPos];
+        band.splice(minPos, 1);
+
+        const cx = currIdx % w;
+        const cy = (currIdx - cx) / w;
+
+        // 计算邻域加权颜色 (距离权重 + 梯度方向权重)
+        let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+
+        for (let dy = -radius; dy <= radius; dy++) {
+          const ny = cy + dy;
+          if (ny < 1 || ny >= h - 1) continue;
+          for (let dx = -radius; dx <= radius; dx++) {
+            const nx = cx + dx;
+            if (nx < 1 || nx >= w - 1) continue;
+            const d2 = dx * dx + dy * dy;
+            if (d2 === 0 || d2 > radius * radius) continue;
+
+            const nIdx = ny * w + nx;
+            if (flag[nIdx] === 0) {
+              const d = Math.sqrt(d2);
+              // 计算已知点的局部亮度梯度 (Sobel近似)，沿等照度线方向赋予更高权重
+              const gradX = (getLuma(data, nIdx + 1) - getLuma(data, nIdx - 1)) * 0.5;
+              const gradY = (getLuma(data, nIdx + w) - getLuma(data, nIdx - w)) * 0.5;
+              
+              // 方向向量 (dx/d, dy/d) 与梯度垂直时（即沿边缘方向），权重最高
+              const dirDotGrad = Math.abs((dx * gradX + dy * gradY) / d);
+              const levelWeight = 1.0 / (1.0 + dirDotGrad * 0.15);
+              const distWeight = 1.0 / (d2 * d); // 距离越近权重越高
+
+              const weight = levelWeight * distWeight;
+              rSum += data[nIdx * 4] * weight;
+              gSum += data[nIdx * 4 + 1] * weight;
+              bSum += data[nIdx * 4 + 2] * weight;
+              wSum += weight;
+            }
+          }
+        }
+
+        if (wSum > 0) {
+          data[currIdx * 4] = Math.round(rSum / wSum);
+          data[currIdx * 4 + 1] = Math.round(gSum / wSum);
+          data[currIdx * 4 + 2] = Math.round(bSum / wSum);
+        }
+        flag[currIdx] = 0;
+
+        // 扩展新的边界像素
+        for (const [dx, dy] of dirs4) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx >= 1 && nx < w - 1 && ny >= 1 && ny < h - 1) {
+            const nIdx = ny * w + nx;
+            if (flag[nIdx] === 2) {
+              flag[nIdx] = 1;
+              dist[nIdx] = dist[currIdx] + 1.0;
+              band.push(nIdx);
+            }
+          }
+        }
       }
 
       imgCtx.putImageData(imgData, 0, 0);
@@ -142,7 +211,11 @@
       history.push(imgCtx.getImageData(0, 0, w, h));
     });
 
-    // 撤销
+    function getLuma(data, idx) {
+      const p = idx * 4;
+      return 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    }
+
     document.getElementById('undoBtn').addEventListener('click', () => {
       if (history.length > 1) {
         history.pop();
@@ -151,11 +224,14 @@
       maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
     });
 
-    // 下载
+    document.getElementById('clearMaskBtn').addEventListener('click', () => {
+      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+    });
+
     document.getElementById('downloadBtn').addEventListener('click', () => {
       if (!imgCanvas.width) return;
       const link = document.createElement('a');
-      link.download = 'cleaned_image.png';
+      link.download = 'cleaned_hd.png';
       link.href = imgCanvas.toDataURL('image/png');
       link.click();
     });
