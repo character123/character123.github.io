@@ -2,16 +2,17 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>高画质本地去水印工具 (Telea 梯度修复版)</title>
+  <title>高清纹理合成去水印工具 (无模糊锐利版)</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #181818; color: #eee; display: flex; flex-direction: column; align-items: center; padding: 16px; margin: 0; }
-    .toolbar { background: #262626; padding: 10px 18px; border-radius: 8px; display: flex; gap: 14px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+    .toolbar { background: #262626; padding: 10px 18px; border-radius: 8px; display: flex; gap: 14px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
     .control-group { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #ccc; }
     button, input[type="file"]::file-selector-button { background: #0066cc; color: white; border: none; padding: 7px 14px; border-radius: 5px; cursor: pointer; font-size: 13px; font-weight: 500; transition: 0.15s; }
     button:hover { background: #0052a3; }
+    button:disabled { background: #555; cursor: not-allowed; }
     button.secondary { background: #3d3d3d; }
     button.secondary:hover { background: #4f4f4f; }
-    .tips { font-size: 12px; color: #999; margin-bottom: 10px; }
+    .tips { font-size: 12px; color: #aaa; margin-bottom: 10px; }
     .canvas-container { position: relative; border: 1px solid #3a3a3a; max-width: 92vw; max-height: 76vh; overflow: auto; background: #111; }
     canvas { display: block; cursor: crosshair; }
     #maskCanvas { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0.55; }
@@ -22,20 +23,24 @@
   <div class="toolbar">
     <input type="file" id="upload" accept="image/*">
     <div class="control-group">
-      <label>画笔大小: <span id="brushVal">18</span>px</label>
-      <input type="range" id="brushSize" min="3" max="60" value="18">
+      <label>画笔: <span id="brushVal">16</span>px</label>
+      <input type="range" id="brushSize" min="3" max="60" value="16">
     </div>
     <div class="control-group">
-      <label>采样半径: <span id="radiusVal">5</span>px</label>
-      <input type="range" id="inpaintRadius" min="2" max="12" value="5" title="纯色背景选小(3-5)，渐变/纹理选大(6-10)">
+      <label>纹理块大小: <span id="patchVal">7</span>px</label>
+      <input type="range" id="patchSize" min="5" max="15" step="2" value="7" title="细碎纹理选5-7，大块背景选9-13">
     </div>
-    <button id="removeBtn">✨ 高清去水印</button>
+    <div class="control-group">
+      <label>搜索范围: <span id="searchVal">35</span>px</label>
+      <input type="range" id="searchRange" min="15" max="80" step="5" value="35">
+    </div>
+    <button id="removeBtn">✨ 纹理合成去水印</button>
     <button id="undoBtn" class="secondary">↩️ 撤销</button>
     <button id="clearMaskBtn" class="secondary">🧹 清除选区</button>
     <button id="downloadBtn" class="secondary">💾 保存原图</button>
   </div>
 
-  <div class="tips">💡 技巧：画笔尽量贴合水印边缘涂抹，不要涂太大范围，可大幅减少背景错位。</div>
+  <div class="tips" id="statusTip">💡 原理：直接从周围采样真实纹理块填充，拒绝像素平均导致的模糊。涂抹时尽量贴合水印边缘。</div>
 
   <div class="canvas-container">
     <canvas id="imgCanvas"></canvas>
@@ -49,10 +54,14 @@
     const imgCtx = imgCanvas.getContext('2d', { willReadFrequently: true });
     const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
     const brushSizeInput = document.getElementById('brushSize');
-    const radiusInput = document.getElementById('inpaintRadius');
+    const patchSizeInput = document.getElementById('patchSize');
+    const searchRangeInput = document.getElementById('searchRange');
+    const removeBtn = document.getElementById('removeBtn');
+    const statusTip = document.getElementById('statusTip');
 
     brushSizeInput.oninput = () => document.getElementById('brushVal').textContent = brushSizeInput.value;
-    radiusInput.oninput = () => document.getElementById('radiusVal').textContent = radiusInput.value;
+    patchSizeInput.oninput = () => document.getElementById('patchVal').textContent = patchSizeInput.value;
+    searchRangeInput.oninput = () => document.getElementById('searchVal').textContent = searchRangeInput.value;
 
     let isDrawing = false;
     let history = [];
@@ -95,125 +104,176 @@
       maskCtx.moveTo(pos.x, pos.y);
     }
 
-    // Telea 快速行进 + 梯度方向加权修复算法
-    document.getElementById('removeBtn').addEventListener('click', () => {
+    removeBtn.addEventListener('click', () => {
       const w = imgCanvas.width, h = imgCanvas.height;
       if (!w || !h) return;
 
-      const imgData = imgCtx.getImageData(0, 0, w, h);
-      const maskData = maskCtx.getImageData(0, 0, w, h);
-      const data = imgData.data;
-      const radius = parseInt(radiusInput.value, 10);
+      removeBtn.disabled = true;
+      statusTip.textContent = "⏳ 正在采样周围真实纹理进行合成修复，请稍候...";
 
-      // 状态: 0=已知像素, 1=边界待修复(BAND), 2=内部未知(INSIDE)
-      const flag = new Uint8Array(w * h);
-      const dist = new Float32Array(w * h);
-      let hasMask = false;
+      setTimeout(() => {
+        const imgData = imgCtx.getImageData(0, 0, w, h);
+        const maskData = maskCtx.getImageData(0, 0, w, h);
+        const data = imgData.data;
 
-      for (let i = 0; i < w * h; i++) {
-        if (maskData.data[i * 4 + 3] > 20) {
-          flag[i] = 2;
-          dist[i] = 1e6;
-          hasMask = true;
+        const patchSize = parseInt(patchSizeInput.value, 10);
+        const halfP = Math.floor(patchSize / 2);
+        const searchR = parseInt(searchRangeInput.value, 10);
+
+        const status = new Uint8Array(w * h);
+        const conf = new Float32Array(w * h);
+        let targetCount = 0;
+
+        for (let i = 0; i < w * h; i++) {
+          if (maskData.data[i * 4 + 3] > 20) {
+            status[i] = 1;
+            conf[i] = 0;
+            targetCount++;
+          } else {
+            status[i] = 0;
+            conf[i] = 1.0;
+          }
         }
-      }
-      if (!hasMask) return;
 
-      // 初始化紧邻已知区域的边界像素 (优先队列近似)
-      const band = [];
-      const dirs4 = [[-1,0], [1,0], [0,-1], [0,1]];
-      for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-          const idx = y * w + x;
-          if (flag[idx] === 2) {
-            for (const [dx, dy] of dirs4) {
-              const nIdx = (y + dy) * w + (x + dx);
-              if (flag[nIdx] === 0) {
-                flag[idx] = 1;
-                dist[idx] = 1.0;
-                band.push(idx);
-                break;
+        if (targetCount === 0) {
+          resetUI();
+          return;
+        }
+
+        const dirs4 = [[-1,0], [1,0], [0,-1], [0,1]];
+
+        while (targetCount > 0) {
+          let bestIdx = -1;
+          let maxPriority = -1;
+
+          for (let y = halfP; y < h - halfP; y++) {
+            for (let x = halfP; x < w - halfP; x++) {
+              const idx = y * w + x;
+              if (status[idx] !== 1) continue;
+
+              let isBoundary = false;
+              for (const [dx, dy] of dirs4) {
+                if (status[(y + dy) * w + (x + dx)] !== 1) {
+                  isBoundary = true;
+                  break;
+                }
+              }
+              if (!isBoundary) continue;
+
+              let cSum = 0;
+              for (let py = -halfP; py <= halfP; py++) {
+                for (let px = -halfP; px <= halfP; px++) {
+                  cSum += conf[(y + py) * w + (x + px)];
+                }
+              }
+              const cTerm = cSum / (patchSize * patchSize);
+
+              const gx = getLumaDiff(data, status, w, x + 1, y, x - 1, y);
+              const gy = getLumaDiff(data, status, w, x, y + 1, x, y - 1);
+              const dTerm = Math.sqrt(gx * gx + gy * gy) / 255.0 + 0.05;
+
+              const priority = cTerm * dTerm;
+              if (priority > maxPriority) {
+                maxPriority = priority;
+                bestIdx = idx;
               }
             }
           }
-        }
-      }
 
-      // 由外向内按距离推进，结合图像梯度延伸纹理
-      while (band.length > 0) {
-        // 找到距离最小的边界点
-        let minPos = 0;
-        for (let i = 1; i < band.length; i++) {
-          if (dist[band[i]] < dist[band[minPos]]) minPos = i;
-        }
-        const currIdx = band[minPos];
-        band.splice(minPos, 1);
+          if (bestIdx === -1) break;
 
-        const cx = currIdx % w;
-        const cy = (currIdx - cx) / w;
+          const bx = bestIdx % w;
+          const by = (bestIdx - bx) / w;
 
-        // 计算邻域加权颜色 (距离权重 + 梯度方向权重)
-        let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+          let minError = Infinity;
+          let bestMatchX = -1, bestMatchY = -1;
 
-        for (let dy = -radius; dy <= radius; dy++) {
-          const ny = cy + dy;
-          if (ny < 1 || ny >= h - 1) continue;
-          for (let dx = -radius; dx <= radius; dx++) {
-            const nx = cx + dx;
-            if (nx < 1 || nx >= w - 1) continue;
-            const d2 = dx * dx + dy * dy;
-            if (d2 === 0 || d2 > radius * radius) continue;
+          const minY = Math.max(halfP, by - searchR);
+          const maxY = Math.min(h - halfP - 1, by + searchR);
+          const minX = Math.max(halfP, bx - searchR);
+          const maxX = Math.min(w - halfP - 1, bx + searchR);
 
-            const nIdx = ny * w + nx;
-            if (flag[nIdx] === 0) {
-              const d = Math.sqrt(d2);
-              // 计算已知点的局部亮度梯度 (Sobel近似)，沿等照度线方向赋予更高权重
-              const gradX = (getLuma(data, nIdx + 1) - getLuma(data, nIdx - 1)) * 0.5;
-              const gradY = (getLuma(data, nIdx + w) - getLuma(data, nIdx - w)) * 0.5;
-              
-              // 方向向量 (dx/d, dy/d) 与梯度垂直时（即沿边缘方向），权重最高
-              const dirDotGrad = Math.abs((dx * gradX + dy * gradY) / d);
-              const levelWeight = 1.0 / (1.0 + dirDotGrad * 0.15);
-              const distWeight = 1.0 / (d2 * d); // 距离越近权重越高
+          for (let sy = minY; sy <= maxY; sy += 2) {
+            for (let sx = minX; sx <= maxX; sx += 2) {
+              let validSource = true;
+              for (let py = -halfP; py <= halfP; py++) {
+                const rowOffset = (sy + py) * w;
+                for (let px = -halfP; px <= halfP; px++) {
+                  if (status[rowOffset + (sx + px)] !== 0) {
+                    validSource = false;
+                    break;
+                  }
+                }
+                if (!validSource) break;
+              }
+              if (!validSource) continue;
 
-              const weight = levelWeight * distWeight;
-              rSum += data[nIdx * 4] * weight;
-              gSum += data[nIdx * 4 + 1] * weight;
-              bSum += data[nIdx * 4 + 2] * weight;
-              wSum += weight;
+              let ssd = 0;
+              let knownPixels = 0;
+              for (let py = -halfP; py <= halfP; py++) {
+                for (let px = -halfP; px <= halfP; px++) {
+                  const tIdx = (by + py) * w + (bx + px);
+                  if (status[tIdx] !== 1) {
+                    const sIdx = (sy + py) * w + (sx + px);
+                    const dr = data[tIdx * 4] - data[sIdx * 4];
+                    const dg = data[tIdx * 4 + 1] - data[sIdx * 4 + 1];
+                    const db = data[tIdx * 4 + 2] - data[sIdx * 4 + 2];
+                    ssd += dr * dr + dg * dg + db * db;
+                    knownPixels++;
+                  }
+                }
+              }
+
+              const distPenalty = ((sx - bx) ** 2 + (sy - by) ** 2) * 0.05;
+              const score = (ssd / (knownPixels || 1)) + distPenalty;
+
+              if (score < minError) {
+                minError = score;
+                bestMatchX = sx;
+                bestMatchY = sy;
+              }
             }
+          }
+
+          if (bestMatchX !== -1) {
+            for (let py = -halfP; py <= halfP; py++) {
+              for (let px = -halfP; px <= halfP; px++) {
+                const tIdx = (by + py) * w + (bx + px);
+                if (status[tIdx] === 1) {
+                  const sIdx = (bestMatchY + py) * w + (bestMatchX + px);
+                  data[tIdx * 4] = data[sIdx * 4];
+                  data[tIdx * 4 + 1] = data[sIdx * 4 + 1];
+                  data[tIdx * 4 + 2] = data[sIdx * 4 + 2];
+                  status[tIdx] = 2;
+                  conf[tIdx] = maxPriority;
+                  targetCount--;
+                }
+              }
+            }
+          } else {
+            status[bestIdx] = 2;
+            targetCount--;
           }
         }
 
-        if (wSum > 0) {
-          data[currIdx * 4] = Math.round(rSum / wSum);
-          data[currIdx * 4 + 1] = Math.round(gSum / wSum);
-          data[currIdx * 4 + 2] = Math.round(bSum / wSum);
-        }
-        flag[currIdx] = 0;
-
-        // 扩展新的边界像素
-        for (const [dx, dy] of dirs4) {
-          const nx = cx + dx, ny = cy + dy;
-          if (nx >= 1 && nx < w - 1 && ny >= 1 && ny < h - 1) {
-            const nIdx = ny * w + nx;
-            if (flag[nIdx] === 2) {
-              flag[nIdx] = 1;
-              dist[nIdx] = dist[currIdx] + 1.0;
-              band.push(nIdx);
-            }
-          }
-        }
-      }
-
-      imgCtx.putImageData(imgData, 0, 0);
-      maskCtx.clearRect(0, 0, w, h);
-      history.push(imgCtx.getImageData(0, 0, w, h));
+        imgCtx.putImageData(imgData, 0, 0);
+        maskCtx.clearRect(0, 0, w, h);
+        history.push(imgCtx.getImageData(0, 0, w, h));
+        resetUI();
+      }, 20);
     });
 
-    function getLuma(data, idx) {
-      const p = idx * 4;
-      return 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    function getLumaDiff(data, status, w, x1, y1, x2, y2) {
+      const i1 = y1 * w + x1, i2 = y2 * w + x2;
+      if (status[i1] === 1 || status[i2] === 1) return 0;
+      const l1 = 0.299 * data[i1 * 4] + 0.587 * data[i1 * 4 + 1] + 0.114 * data[i1 * 4 + 2];
+      const l2 = 0.299 * data[i2 * 4] + 0.587 * data[i2 * 4 + 1] + 0.114 * data[i2 * 4 + 2];
+      return l1 - l2;
+    }
+
+    function resetUI() {
+      removeBtn.disabled = false;
+      statusTip.textContent = "✅ 修复完成！如局部仍有痕迹，可调小画笔或更改【纹理块大小】局部补修。";
     }
 
     document.getElementById('undoBtn').addEventListener('click', () => {
@@ -231,7 +291,7 @@
     document.getElementById('downloadBtn').addEventListener('click', () => {
       if (!imgCanvas.width) return;
       const link = document.createElement('a');
-      link.download = 'cleaned_hd.png';
+      link.download = 'cleaned_sharp.png';
       link.href = imgCanvas.toDataURL('image/png');
       link.click();
     });
