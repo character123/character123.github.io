@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>纯本地图片去水印工具</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #1e1e1e; color: #fff; display: flex; flex-direction: column; align-items: center; padding: 20px; margin: 0; }
+    .toolbar { background: #2d2d2d; padding: 12px 20px; border-radius: 8px; display: flex; gap: 15px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
+    button, input[type="file"]::file-selector-button { background: #0066cc; color: white; border: none; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-size: 14px; }
+    button:hover { background: #0052a3; }
+    button.secondary { background: #444; }
+    button.secondary:hover { background: #555; }
+    .canvas-container { position: relative; border: 1px solid #444; max-width: 90vw; max-height: 75vh; overflow: auto; background: #111; }
+    canvas { display: block; cursor: crosshair; }
+    #maskCanvas { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0.6; }
+  </style>
+</head>
+<body>
+
+  <div class="toolbar">
+    <input type="file" id="upload" accept="image/*">
+    <label>画笔大小: <input type="range" id="brushSize" min="5" max="80" value="25"></label>
+    <button id="removeBtn">✨ 一键去水印</button>
+    <button id="undoBtn" class="secondary">↩️ 撤销上一步</button>
+    <button id="downloadBtn" class="secondary">💾 下载图片</button>
+  </div>
+
+  <div class="canvas-container">
+    <canvas id="imgCanvas"></canvas>
+    <canvas id="maskCanvas"></canvas>
+  </div>
+
+  <script>
+    const upload = document.getElementById('upload');
+    const imgCanvas = document.getElementById('imgCanvas');
+    const maskCanvas = document.getElementById('maskCanvas');
+    const imgCtx = imgCanvas.getContext('2d', { willReadFrequently: true });
+    const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    const brushSizeInput = document.getElementById('brushSize');
+
+    let isDrawing = false;
+    let history = [];
+
+    // 上传图片
+    upload.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        imgCanvas.width = maskCanvas.width = img.width;
+        imgCanvas.height = maskCanvas.height = img.height;
+        imgCtx.drawImage(img, 0, 0);
+        maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+        history = [imgCtx.getImageData(0, 0, img.width, img.height)];
+      };
+      img.src = URL.createObjectURL(file);
+    });
+
+    // 获取鼠标在画布上的真实坐标
+    function getPos(e) {
+      const rect = imgCanvas.getBoundingClientRect();
+      const scaleX = imgCanvas.width / rect.width;
+      const scaleY = imgCanvas.height / rect.height;
+      return {
+        x: (e.clientX - rect.left) * scaleX,
+        y: (e.clientY - rect.top) * scaleY
+      };
+    }
+
+    // 涂抹遮罩
+    imgCanvas.addEventListener('mousedown', (e) => { isDrawing = true; drawMask(e); });
+    imgCanvas.addEventListener('mousemove', (e) => { if (isDrawing) drawMask(e); });
+    window.addEventListener('mouseup', () => { isDrawing = false; maskCtx.beginPath(); });
+
+    function drawMask(e) {
+      const pos = getPos(e);
+      maskCtx.lineWidth = brushSizeInput.value;
+      maskCtx.lineCap = 'round';
+      maskCtx.strokeStyle = 'rgba(255, 0, 0, 1)';
+      maskCtx.lineTo(pos.x, pos.y);
+      maskCtx.stroke();
+      maskCtx.beginPath();
+      maskCtx.moveTo(pos.x, pos.y);
+    }
+
+    // 像素扩散填补算法
+    document.getElementById('removeBtn').addEventListener('click', () => {
+      const w = imgCanvas.width, h = imgCanvas.height;
+      if (!w || !h) return;
+
+      const imgData = imgCtx.getImageData(0, 0, w, h);
+      const maskData = maskCtx.getImageData(0, 0, w, h);
+      const data = imgData.data;
+      const mask = new Uint8Array(w * h);
+
+      let hasMask = false;
+      for (let i = 0; i < w * h; i++) {
+        if (maskData.data[i * 4 + 3] > 0) {
+          mask[i] = 1; // 1 代表待修复区域
+          hasMask = true;
+        }
+      }
+      if (!hasMask) return;
+
+      // 由外向内逐层填充像素
+      let remaining = true;
+      const dirs = [[-1,0], [1,0], [0,-1], [0,1], [-1,-1], [1,-1], [-1,1], [1,1]];
+      
+      while (remaining) {
+        remaining = false;
+        const nextMask = new Uint8Array(mask);
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const idx = y * w + x;
+            if (mask[idx] === 1) {
+              let r = 0, g = 0, b = 0, count = 0;
+              for (const [dx, dy] of dirs) {
+                const nIdx = (y + dy) * w + (x + dx);
+                if (mask[nIdx] === 0) {
+                  r += data[nIdx * 4];
+                  g += data[nIdx * 4 + 1];
+                  b += data[nIdx * 4 + 2];
+                  count++;
+                }
+              }
+              if (count > 0) {
+                data[idx * 4] = r / count;
+                data[idx * 4 + 1] = g / count;
+                data[idx * 4 + 2] = b / count;
+                nextMask[idx] = 0;
+              } else {
+                remaining = true;
+              }
+            }
+          }
+        }
+        mask.set(nextMask);
+      }
+
+      imgCtx.putImageData(imgData, 0, 0);
+      maskCtx.clearRect(0, 0, w, h);
+      history.push(imgCtx.getImageData(0, 0, w, h));
+    });
+
+    // 撤销
+    document.getElementById('undoBtn').addEventListener('click', () => {
+      if (history.length > 1) {
+        history.pop();
+        imgCtx.putImageData(history[history.length - 1], 0, 0);
+      }
+      maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+    });
+
+    // 下载
+    document.getElementById('downloadBtn').addEventListener('click', () => {
+      if (!imgCanvas.width) return;
+      const link = document.createElement('a');
+      link.download = 'cleaned_image.png';
+      link.href = imgCanvas.toDataURL('image/png');
+      link.click();
+    });
+  </script>
+</body>
+</html>
