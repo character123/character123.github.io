@@ -209,7 +209,7 @@
           } else if (parsed && Array.isArray(parsed.words)) {
             importedWords = parsed.words.map((item) => String(item).trim()).filter(Boolean);
           } else {
-            alert("JSON 格式不正确：请提供字符串数组，例如 ["词1", "词2"]");
+            alert('JSON 格式不正确：请提供字符串数组，例如 ["词1", "词2"]');
             return;
           }
         } catch (err) {
